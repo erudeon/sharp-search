@@ -12,7 +12,7 @@
 set -euo pipefail
 
 SEARXNG_COMMIT=a7163d091037cae586c444b05f22ecca162bb492   # the image's searxng/searxng:2026.11.23-a7163d091
-PYTHON_VERSION=3.14                                       # the image's SearXNG runs Python 3.14
+PYTHON_VERSION=3.14.8                                     # the image's SearXNG runs Python 3.14.8
 DENO_VERSION=2.9.8                                        # the Dockerfile's denoland/deno tag
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -46,7 +46,8 @@ cp -R "$work/searxng/searx" "$release/searxng/searx"
 cp "$repo/searxng/settings.yml" "$release/searxng/settings.yml"
 
 echo "2/4 Python $PYTHON_VERSION and SearXNG's packages"
-uv venv -q --managed-python --python "$PYTHON_VERSION" "$release/searxng/.venv"
+uv venv -q --managed-python --python "$PYTHON_VERSION" "$release/searxng/.venv" \
+  || { echo "build.sh: this uv ($(uv --version)) can't install Python $PYTHON_VERSION: update it (uv self update, or brew upgrade uv)" >&2; exit 1; }
 uv pip install -q --python "$release/searxng/.venv/bin/python" -r "$repo/macos/requirements.txt"
 
 echo "3/4 Bot-check sandbox"

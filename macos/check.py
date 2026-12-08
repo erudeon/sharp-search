@@ -3,7 +3,7 @@
     ~/.local/share/sharp-search/current/searxng/.venv/bin/python macos/check.py [prefix]
 
 prefix defaults to ~/.local/share/sharp-search. Servers are started as Claude starts them, through
-<prefix>/current. Takes about a minute. Exits 1 if anything fails.
+<prefix>/current. Takes about a minute and a half. Exits 1 if anything fails.
 
 1. The build: its server.py, fetch.py and run.py are this checkout's.
 2. Offline: the repo's tests/test.py with run.py's changes applied. test_query_encoding is left out
@@ -20,6 +20,7 @@ import glob
 import json
 import os
 import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -162,7 +163,7 @@ fetch.run_scripts("https://site.test/", "<script>for (;;);</script>")
 time.sleep(2)
 sandbox_owner.kill()
 sandbox_owner.wait()
-time.sleep(fetch.CHALLENGE_SECONDS + 3)
+time.sleep(fetch.CHALLENGE_SECONDS * 3 + 3)  # its CPU limit (see run.py), at one CPU a second
 
 http = subprocess.run([python, os.path.join(app, "run.py"), "--http"], capture_output=True, text=True, timeout=30)
 refused = http.returncode != 0 and "stdio only" in http.stderr
@@ -176,9 +177,8 @@ report("no sandbox left running", not sandbox_left, ", ".join(sandbox_left))
 # The killed sandbox owner is not a server and never cleans its own temp folder: one is expected.
 temp_left = temp_folders() - temp_before
 report("no server temp folders left", len(temp_left) <= 1, "" if len(temp_left) <= 1 else ", ".join(sorted(temp_left)))
-for folder in temp_left:
-    if not os.listdir(folder):
-        os.rmdir(folder)
+for folder in temp_left:  # the sandbox owner's, which holds the sandbox's code cache
+    shutil.rmtree(folder, ignore_errors=True)
 
 print("all passed" if not failures else f"{len(failures)} failed")
 sys.exit(1 if failures else 0)

@@ -51,7 +51,9 @@ def guard(owner, command):
         folder = os.environ.get("TMPDIR", "").rstrip("/")
         if os.path.basename(folder).startswith("sharp-search-"):
             shutil.rmtree(folder, ignore_errors=True)
-        os.killpg(0, signal.SIGKILL)  # what is left of SearXNG's workers, and the guard itself
+        if os.getpgrp() == os.getpid():  # only the group the server started for this guard
+            os.killpg(0, signal.SIGKILL)  # what is left of SearXNG's workers, and the guard itself
+        os._exit(0)
 
     for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(number, end)
@@ -64,6 +66,12 @@ def guard(owner, command):
 
 if __name__ == "__main__" and sys.argv[1:2] == ["--guard"]:
     guard(int(sys.argv[2]), sys.argv[3:])
+
+# Claude starts this through the `current` link. Run on the release's own venv instead, so a running
+# server keeps its packages too when build.sh points `current` at a new release.
+if __name__ == "__main__" and os.path.realpath(sys.prefix) != sys.prefix:
+    own = os.path.join(os.path.realpath(sys.prefix), "bin", "python")
+    os.execv(own, [own, os.path.realpath(__file__), *sys.argv[1:]])
 
 if __name__ == "__main__" and "--http" in sys.argv[1:]:
     sys.exit("sharp-search on macOS serves stdio only: --http would listen on every network interface.")
@@ -106,6 +114,8 @@ def start_engine():
     each start, so a port taken in the meantime costs one failed search, not all of them."""
     with server.engine_lock:
         if server.engine is None or server.engine.poll() is not None:
+            if server.engine is not None:
+                kill_group(server.engine.pid)  # what a guard killed outright left of SearXNG
             server.SEARXNG_PORT = free_port()
             env = {**os.environ, "GRANIAN_HOST": "127.0.0.1", "GRANIAN_PORT": str(server.SEARXNG_PORT), "SEARXNG_SECRET": secrets.token_hex(32)}
             command = [sys.executable, os.path.realpath(__file__), "--guard", str(os.getpid()), f"{server.SEARXNG}/.venv/bin/granian", "searx.webapp:app"]
@@ -113,6 +123,14 @@ def start_engine():
 
 
 server.start_engine = start_engine
+
+
+def kill_group(guard_pid):
+    """SIGKILLs a guard's process group: the guard and its SearXNG. The group outlives its leader."""
+    try:
+        os.killpg(guard_pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 # The container capped the sandbox with `ulimit -d` (RLIMIT_DATA), which macOS refuses. In its place:
@@ -141,7 +159,9 @@ def run_scripts(address, html):
     data = json.dumps({"url": address, "html": html}).encode()
     try:
         # As upstream, a shell sets the limit and becomes the sandbox, so its pid is the sandbox's.
-        command = ["/bin/sh", "-c", f'ulimit -t {fetch.CHALLENGE_SECONDS + 1} && exec "$0"', fetch.CHALLENGE]
+        # CPU time counts V8's garbage-collector threads too (measured up to 1.4 times the wall time),
+        # so the CPU limit is loose; the wall-clock deadline below governs normal runs.
+        command = ["/bin/sh", "-c", f'ulimit -t {fetch.CHALLENGE_SECONDS * 3} && exec "$0"', fetch.CHALLENGE]
         child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except Exception:
         return None
@@ -185,10 +205,9 @@ def stop_engine():
         try:
             engine.wait(10)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(engine.pid, signal.SIGKILL)  # the guard's group: the guard and SearXNG
-            except ProcessLookupError:
-                pass
+            pass
+    if engine is not None:
+        kill_group(engine.pid)  # anything left, also when the guard itself was killed
     shutil.rmtree(SESSION_TMP, ignore_errors=True)
 
 
