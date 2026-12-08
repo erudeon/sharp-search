@@ -3,9 +3,10 @@
 #
 #   macos/build.sh [prefix]        default prefix: ~/.local/share/sharp-search
 #
-# Each build goes into <prefix>/releases/<commit> and <prefix>/current then points at it, so a
-# server that is already running keeps its own files. It takes the same parts as the Docker image:
-# SearXNG at the image's commit, its Python packages at the image's versions (requirements.txt),
+# Each build goes into a new <prefix>/releases/<commit>-<time>, and <prefix>/current then points at
+# it in one step, so a server that is already running keeps its own release. A build that stops
+# halfway is removed and leaves `current` as it was. The newest three releases are kept.
+# It takes the same parts as the Docker image: SearXNG at the image's commit, its Python packages at the image's versions (requirements.txt),
 # and the bot-check sandbox compiled from challenge/ with the Dockerfile's flags, for macOS.
 # Needs uv, deno and git. Prints the line that registers it with Claude Code.
 set -euo pipefail
@@ -16,6 +17,8 @@ DENO_VERSION=2.9.8                                        # the Dockerfile's den
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 prefix=${1:-$HOME/.local/share/sharp-search}
+mkdir -p "$prefix/releases"
+prefix=$(cd "$prefix" && pwd -P)
 
 [ "$(uname -s)-$(uname -m)" = "Darwin-arm64" ] || { echo "build.sh: for macOS on Apple silicon only" >&2; exit 1; }
 for tool in uv deno git; do
@@ -24,12 +27,15 @@ done
 deno_now=$(deno --version | awk 'NR==1 {print $2}')
 [ "$deno_now" = "$DENO_VERSION" ] || echo "build.sh: note: deno $deno_now here, the image uses $DENO_VERSION" >&2
 
-commit=$(git -C "$repo" rev-parse --short HEAD)
-[ -z "$(git -C "$repo" status --porcelain)" ] || commit="$commit-dirty"
-release="$prefix/releases/$commit"
+name=$(git -C "$repo" rev-parse --short HEAD)
+[ -z "$(git -C "$repo" status --porcelain)" ] || name="$name-dirty"
+name="$name-$(date +%Y%m%d-%H%M%S)"
+# A venv can't be moved, so the release is built where it stays. Its name is new for every build,
+# so it is never the one `current` points at; if the build stops, the trap removes it.
+release="$prefix/releases/$name"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-rm -rf "$release"
+done=no
+trap 'rm -rf "$work"; [ "$done" = yes ] || rm -rf "$release"' EXIT
 mkdir -p "$release/app" "$release/searxng"
 
 echo "1/4 SearXNG at ${SEARXNG_COMMIT:0:9}"
@@ -40,7 +46,7 @@ cp -R "$work/searxng/searx" "$release/searxng/searx"
 cp "$repo/searxng/settings.yml" "$release/searxng/settings.yml"
 
 echo "2/4 Python $PYTHON_VERSION and SearXNG's packages"
-uv venv -q --python "$PYTHON_VERSION" "$release/searxng/.venv"
+uv venv -q --managed-python --python "$PYTHON_VERSION" "$release/searxng/.venv"
 uv pip install -q --python "$release/searxng/.venv/bin/python" -r "$repo/macos/requirements.txt"
 
 echo "3/4 Bot-check sandbox"
@@ -54,7 +60,14 @@ cp "$repo/challenge/package.json" "$repo/challenge/deno.lock" "$repo/challenge/c
 
 echo "4/4 Server"
 cp "$repo/src/server.py" "$repo/src/fetch.py" "$repo/macos/run.py" "$release/app/"
-ln -sfn "$release" "$prefix/current"
+# rename(2) over the old link, so `current` is never missing.
+ln -s "releases/$name" "$prefix/.current-$name"
+"$release/searxng/.venv/bin/python" -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$prefix/.current-$name" "$prefix/current"
+done=yes
+
+# Keep the newest three releases. An older one may still serve a long-running session; that session
+# loses search and fetch until it restarts.
+ls -1t "$prefix/releases" | tail -n +4 | while read -r old; do rm -rf "${prefix:?}/releases/$old"; done
 
 echo "Built $release, now $prefix/current."
 echo "Register it with Claude Code:"
